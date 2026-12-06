@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+.idea/
+EXP_experiments/
+EXP_results/
+logs/
+results/
+datasets/*/*
+!datasets/README.md
+
+# Local data, model weights and private environment files
+*.npz
+*.npy
+*.grid
+*.geo
+*.pth
+*.pt
+*.ckpt
+*.pkl
+.env
+.env.*
+!.env.example

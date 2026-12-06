@@ -1,0 +1,6 @@
+# Versions in the local py310 environment used for the smoke test.
+torch==2.3.1+cu121
+numpy==1.26.4
+pandas==2.2.3
+scipy==1.14.1
+einops==0.8.1
