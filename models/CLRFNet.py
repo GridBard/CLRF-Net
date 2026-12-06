@@ -2,15 +2,21 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from einops import rearrange, repeat
-from math import sqrt
-from functools import partial
+from einops import rearrange
+
+# Fixed structural choices of the manuscript model, also recorded in checkpoints.
+ARCHITECTURE = dict(
+    fusion_variant='clrf', lowrank_mode='concat', proxy_mode='adaptive',
+    use_delta_supervision=1, delta_restore='canonical',
+    use_moe_last=1, moe_mode='soft', moe_scope='last',
+    rank_ratio=0.25, expert_expansion=4, attention_heads=1,
+    proxy_min=4, proxy_max=16, mask_temperature=0.5,
+    tau_node2proxy=0.7, tau_proxy2node=0.7, proxy_regularization=1e-4)
 
 class LowRankFusion(nn.Module):
 
-    def __init__(self, hid_dim, rank_ratio, dropout=0.1, mode='concat'):
+    def __init__(self, hid_dim, rank_ratio, dropout=0.1):
         super().__init__()
-        self.mode = mode
         if not 0 < rank_ratio <= 1:
             raise ValueError(f'rank_ratio must be in (0, 1], got {rank_ratio}')
         self.rank = max(1, int(round(hid_dim * rank_ratio)))
@@ -28,13 +34,11 @@ class LowRankFusion(nn.Module):
 
 class MinimalMoEFFN(nn.Module):
 
-    def __init__(self, d_model: int, d_ff: int, num_experts: int=4, dropout: float=0.1, gate_temperature: float=1.0, mode: str='soft', alpha: float=0.5):
+    def __init__(self, d_model: int, d_ff: int, num_experts: int=4, dropout: float=0.1, gate_temperature: float=1.0, alpha: float=0.5):
         super().__init__()
-        assert mode in ('soft', 'switch')
         self.d_model = d_model
         self.num_experts = num_experts
         self.temp = gate_temperature
-        self.mode = mode
         self.alpha = alpha
         self.router = nn.Linear(d_model, num_experts)
 
@@ -72,9 +76,8 @@ class MinimalMoEFFN(nn.Module):
 
 class time_wise_predictor(nn.Module):
 
-    def __init__(self, num_nodes, input_length, predict_length, in_dim, pre_dim, num_of_filters=128, activation='gelu'):
+    def __init__(self, input_length, predict_length, in_dim, pre_dim, num_of_filters=128, activation='gelu'):
         super(time_wise_predictor, self).__init__()
-        self.num_nodes = num_nodes
         self.input_length = input_length
         self.in_dim = in_dim
         self.pre_dim = pre_dim
@@ -162,29 +165,21 @@ class DataEncoding(nn.Module):
 
 class AdaptiveSpatialProxyAttention(nn.Module):
 
-    def __init__(self, hid_dim, num_heads, num_nodes, dropout=0.1, att_dropout=0.1, activation='relu', proxy_min=4, proxy_max=16, proxy_mode='adaptive', mask_temperature=0.5):
+    def __init__(self, hid_dim, num_nodes):
         super().__init__()
-        self.tau_node2proxy = 0.7
-        self.tau_proxy2node = 0.7
-        self.reg_lambda = 0.0001
+        self.tau_node2proxy = ARCHITECTURE['tau_node2proxy']
+        self.tau_proxy2node = ARCHITECTURE['tau_proxy2node']
+        self.reg_lambda = ARCHITECTURE['proxy_regularization']
         self.hid_dim = hid_dim
-        self.num_heads = num_heads
         self.num_nodes = num_nodes
-        self.dropout = dropout
-        self.att_dropout = att_dropout
-        self.activation = activation
         D = self.hid_dim
         self.to_qkv = nn.Linear(D, 3 * D, bias=False)
         self.to_qkv_proxy = nn.Linear(D, 3 * D, bias=False)
         self.proj = nn.Linear(D, D)
-        self.proxy_min = proxy_min
-        self.proxy_max = proxy_max
-        self.proxy_mode = proxy_mode
-        self.mask_temperature = mask_temperature
-        if self.proxy_mode not in {'adaptive', 'fixed'}:
-            raise ValueError(f"proxy_mode must be 'adaptive' or 'fixed', got {proxy_mode}")
-        if not 1 <= self.proxy_min <= self.proxy_max:
-            raise ValueError('proxy bounds must satisfy 1 <= proxy_min <= proxy_max')
+        # Fixed proxy settings used by the manuscript's reference model.
+        self.proxy_min = ARCHITECTURE['proxy_min']
+        self.proxy_max = ARCHITECTURE['proxy_max']
+        self.mask_temperature = ARCHITECTURE['mask_temperature']
         self.readout = nn.Linear(self.num_nodes, self.proxy_max, bias=False)
         self.proxy_gate = nn.Sequential(nn.Linear(D, D // 2), nn.ReLU(), nn.Linear(D // 2, 1), nn.Sigmoid())
 
@@ -246,86 +241,51 @@ class Model(nn.Module):
 
     def __init__(self, args):
         super().__init__()
-        required = dict(att_type='proxy', proxy_mode='adaptive', fusion_variant='clrf', lowrank_mode='concat', rank_ratio=0.25, use_lowrank_fusion=1, use_moe_last=1, moe_mode='soft', moe_scope='last', use_delta_supervision=1, use_ms_tlae=0, use_moe_decoder=0)
-        for key, value in required.items():
-            if getattr(args, key, None) != value:
-                raise ValueError(f'Full CLRF-Net requires {key}={value}')
-        if args.tau <= 0:
-            raise ValueError('Full CLRF-Net requires the temporal convolution')
+        if args.tau < 1:
+            raise ValueError('CLRF-Net requires tau >= 1 for temporal convolution')
+        if args.pre_dim != args.in_dim:
+            raise ValueError('Delta prediction requires pre_dim == in_dim')
+        if args.rank_ratio != ARCHITECTURE['rank_ratio']:
+            raise ValueError('The manuscript model uses rank_ratio=0.25')
+        if args.num_layers < 1 or args.num_nodes < 1 or args.hid_dim < 2:
+            raise ValueError('Invalid spatial stage count, node count, or hidden width')
         self.input_length = args.input_length
         self.predict_length = args.predict_length
         self.in_dim = args.in_dim
         self.pre_dim = args.pre_dim
         self.num_nodes = args.num_nodes
         self.tau = args.tau
-        self.useTCN = self.tau > 0
         self.hid_dim = args.hid_dim
-        self.n_heads = args.n_heads
-        self.M = args.M
-        self.d_out = args.d_out
-        self.query_cross_time = bool(args.query_cross_time)
+        self.num_layers = args.num_layers
         self.return_att = bool(args.return_att)
         self.capture_representations = False
         self.last_representations = None
-        self.num_layers = args.num_layers
-        self.norm_flag = args.norm_flag
-        self.att_type = args.att_type
-        self.activation_data = args.activation_data
-        self.activation_enc = args.activation_enc
-        self.activation_dec = args.activation_dec
-        self.emb_dropout = args.emb_dropout
-        self.te_emb_dropout = args.te_emb_dropout
-        self.se_emb_dropout = args.se_emb_dropout
-        self.tle_emb_dropout = args.tle_emb_dropout
-        self.enc_dropout = args.enc_dropout
-        self.att_dropout = args.att_dropout
-        self.prob_factor = args.prob_factor
-        self.slice_size_per_day = args.slice_size_per_day
-        self.use_moe_decoder = args.use_moe_decoder
-        self.moe_experts = args.moe_experts
-        self.use_delta_supervision = args.use_delta_supervision
-        self.absolute_mode = getattr(args, 'absolute_mode', 'residual')
-        if self.absolute_mode == 'direct' and self.use_delta_supervision:
-            raise ValueError('Direct absolute requires use_delta_supervision=0')
-        self.use_ms_tlae = args.use_ms_tlae
-        self.proxy_mode = args.proxy_mode
-        self.use_adaptive_proxy = self.att_type == 'proxy'
-        assert self.att_type in ['proxy', 'prob', 'full', 'difformer']
-        assert self.norm_flag in ['none', 'first', 'after']
-        self.data_encoding = DataEncoding(self.in_dim, self.hid_dim, True, activation=self.activation_data)
-        self.x_dropout = nn.Dropout(p=self.emb_dropout)
-        self.getTemb = getTimeEmbedding(self.hid_dim, self.slice_size_per_day, self.te_emb_dropout)
-        self.get_xTimeLagEmb = getTimeLagEmbedding(self.hid_dim, self.hid_dim, self.tle_emb_dropout)
-        self.getSemb = getSpatialEmbedding(self.hid_dim, self.num_nodes, self.se_emb_dropout)
-        tcn_pad_l, tcn_pad_r = (self.tau - 2, 1)
-        self.padding = nn.ReplicationPad2d((tcn_pad_l, tcn_pad_r, 0, 0))
+
+        self.data_encoding = DataEncoding(self.in_dim, self.hid_dim, True, activation=args.activation_data)
+        self.x_dropout = nn.Dropout(args.emb_dropout)
+        self.getTemb = getTimeEmbedding(self.hid_dim, args.slice_size_per_day, args.te_emb_dropout)
+        self.get_xTimeLagEmb = getTimeLagEmbedding(self.hid_dim, self.hid_dim, args.tle_emb_dropout)
+        self.getSemb = getSpatialEmbedding(self.hid_dim, self.num_nodes, args.se_emb_dropout)
+        self.padding = nn.ReplicationPad2d((self.tau - 2, 1, 0, 0))
         self.time_conv = nn.Conv2d(self.hid_dim, self.hid_dim, (1, self.tau))
-        self.spatial_agg_list = nn.ModuleList([AdaptiveSpatialProxyAttention(hid_dim=self.hid_dim, num_heads=self.n_heads, num_nodes=self.num_nodes, dropout=self.enc_dropout, att_dropout=self.att_dropout, activation=self.activation_enc, proxy_mode=self.proxy_mode) for _ in range(self.num_layers)])
-        self.time_wise_predictor = time_wise_predictor(self.num_nodes, self.input_length, self.predict_length, self.hid_dim, pre_dim=self.pre_dim, num_of_filters=self.d_out, activation=self.activation_dec)
-        self.use_moe_last = args.use_moe_last
-        moe_mode = args.moe_mode
-        moe_alpha = float(args.moe_alpha)
-        moe_temp = float(args.moe_gate_temp)
-        self.moe_last = MinimalMoEFFN(d_model=self.hid_dim, d_ff=4 * self.hid_dim, num_experts=self.moe_experts, dropout=self.enc_dropout, gate_temperature=moe_temp, mode=moe_mode, alpha=moe_alpha)
-        self.moe_scope = args.moe_scope
-        self.fusion_variant = getattr(args, 'fusion_variant', 'legacy') or 'legacy'
-        variants = {'legacy', 'clrf', 'none', 'norm_only', 'addition', 'concat_mlp', 'gated', 'full_rank', 'matched_add'}
-        if self.fusion_variant not in variants:
-            raise ValueError(f'Unsupported fusion_variant: {self.fusion_variant}')
-        self.use_lowrank_fusion = bool(args.use_lowrank_fusion)
-        self.no_clrf_keep_norm = bool(args.no_clrf_keep_norm)
-        self.use_lowrank_fusion = self.fusion_variant not in {'none', 'norm_only'}
-        self.no_clrf_keep_norm = self.fusion_variant == 'norm_only'
-        ratio = 1.0 if self.fusion_variant in {'concat_mlp', 'full_rank'} else args.rank_ratio
-        mode = args.lowrank_mode if self.fusion_variant == 'legacy' else 'concat'
-        self.lowrank_fusion = LowRankFusion(hid_dim=self.hid_dim, rank_ratio=ratio, dropout=self.enc_dropout, mode=mode)
+        self.spatial_agg_list = nn.ModuleList([
+            AdaptiveSpatialProxyAttention(self.hid_dim, self.num_nodes)
+            for _ in range(self.num_layers)
+        ])
+        self.time_wise_predictor = time_wise_predictor(
+            self.input_length, self.predict_length, self.hid_dim, self.pre_dim,
+            num_of_filters=args.d_out, activation=args.activation_dec)
+        self.moe_last = MinimalMoEFFN(
+            d_model=self.hid_dim, d_ff=ARCHITECTURE['expert_expansion'] * self.hid_dim, num_experts=args.moe_experts,
+            dropout=args.enc_dropout, gate_temperature=args.moe_gate_temp, alpha=args.moe_alpha)
+        # One fusion module is reused at every spatial stage, including the first.
+        self.lowrank_fusion = LowRankFusion(self.hid_dim, args.rank_ratio, args.enc_dropout)
 
     def forward(self, x):
         x, x_time = x
         B, T, N, _ = x.shape
         assert x.shape[-1] == self.in_dim
         latestX = x[:, -1:, :, :]
-        latestX_tiled = latestX.repeat(1, self.predict_length, 1, 1)
         latestX_for_enc = latestX.repeat(1, self.input_length, 1, 1)
         data = self.data_encoding(x, latestX_for_enc)
         data = self.x_dropout(data)

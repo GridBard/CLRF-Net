@@ -31,7 +31,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 os.chdir(PROJECT_ROOT)
 
 
-
 DATASETS = {name.lower(): name for name in
             ('PEMS03', 'PEMS04', 'PEMS08', 'NYCTaxi', 'CHIBike', 'T-Drive')}
 
@@ -41,134 +40,149 @@ def dataset_name(value):
     except KeyError:
         raise argparse.ArgumentTypeError('Choose one of: ' + ', '.join(DATASETS.values()))
 
-parser = argparse.ArgumentParser(
-    description='Train and test Full CLRF-Net once on one dataset and one seed.',
-    formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-
-# load configuration from files
-parser.add_argument('--config_file', type=str, default=None,
-                    help='optional configuration filename; normally selected by --dataset')
-parser.add_argument('--check-data', action='store_true', help='check the selected data file without training')
-
-# the information about the data preprocessing
-parser.add_argument('--dataset', '--dataset_name', dest='dataset_name', type=dataset_name,
-                    choices=list(DATASETS.values()), default='PEMS04', help='one dataset to run')
-parser.add_argument('--input_length', type=int, default=-1)
-parser.add_argument('--predict_length', type=int, default=-1)
-parser.add_argument('--scaler_type', type=str,default='zscore')
-parser.add_argument('--slice_size_per_day', type=int, default=-1)
-
-# the hyper-parameter-setting in the model
-parser.add_argument('--modelid', type=str, default=None)
-parser.add_argument('--hid_dim', type=int, default=-1) # d in the paper
-parser.add_argument('--d_out', type=int, default=-1) # d'
-parser.add_argument('--n_heads', type=int, default=-1) # h, the number of heads
-parser.add_argument('--M', type=int, default=-1) # m, the number of proxy nodes
-parser.add_argument('--num_layers', type=int, default=None) # L
-parser.add_argument('--tau', type=int, default=3, help='0:no TCN') # \tau
-parser.add_argument('--enc_dropout', type=float, default=0.1) # \phi, dropout rate
-parser.add_argument('--att_dropout', type=float, default=0.1)
-parser.add_argument('--emb_dropout', type=float, default=0.1)
-parser.add_argument('--te_emb_dropout', type=float, default=0.1)
-parser.add_argument('--se_emb_dropout', type=float, default=0.1)
-parser.add_argument('--tle_emb_dropout', type=float, default=0.1)
-
-parser.add_argument('--return_att', type=int, choices=[0, 1], default=None)
-parser.add_argument('--att_type', type=str, default='proxy')
-parser.add_argument('--norm_flag', type=str, default='none')
-parser.add_argument('--activation_data', type=str, default='relu')
-parser.add_argument('--activation_enc', type=str, default='gelu')
-parser.add_argument('--activation_dec', type=str, default='gelu')
-parser.add_argument('--query_cross_time', type=int, default=1)
-
-# the hyper-parameter-setting of the training process
-parser.add_argument('--device', type=str, default=None)
-parser.add_argument('--gpu', type=int, default=None,
-                    help='physical CUDA device index; overrides --device and JSON, e.g. --gpu 0')
-parser.add_argument('--batch_size', type=int, default=32)
-parser.add_argument('--learning_rate', type=float,default=0.001)
-parser.add_argument('--weight_decay', type=float,default=0.0001)
-parser.add_argument('--epochs', type=int, default=None)
-parser.add_argument('--print_every', type=int, default=50)
-parser.add_argument('--early_stop', type=bool, default=False)
-parser.add_argument('--early_stop_step', type=int, default=20)
-parser.add_argument('--lr_decay', type=int, default=1)
-parser.add_argument('--huber_delta', type=int, default=2, help='delta in huber loss')
-parser.add_argument('--loss_type', type=str, default="huber")
-
-parser.add_argument('--eval_mask', type=int, default=None,
-                    help='eval_mask; {-1: not mask; 0: exclude zero; x: exclude values below x}')
-parser.add_argument('--lr_scheduler_type', type=str, default='cosinelr')
-parser.add_argument('--save_output', type=int, default=0)
-parser.add_argument('--save_representations', type=int, choices=[0, 1], default=0,
-                    help='test-only: save aligned layer representations for offline diagnostics')
-parser.add_argument('--representation_output', type=str, default='',
-                    help='test-only output .npz path; defaults to the current experiment directory')
-parser.add_argument('--representation_max_samples', type=int, default=64,
-                    help='maximum ordered test samples stored for representation diagnostics')
-parser.add_argument('--note', type=str, default='CLRF-Net')
-parser.add_argument('--load_expid', type=str, default=None)
-
-expid = time.strftime("%m%d%H%M", time.localtime())
-
-#=================PrismFormer
-#parser.add_argument('--keep_ratio', type=float, default=1.0)
-#parser.add_argument('--proxy_max', type=int, default=8)
-#parser.add_argument('--use_delay_bias', type=int, default=1)  # 1/0
-parser.add_argument('--no_inverse', action='store_false',  help="Disable inverse transformation")
-#parser.add_argument('--use_robust_loss', type=int, default=0)
+def parse_bool(value):
+    if isinstance(value, bool):
+        return value
+    if value.lower() in ('true', '1', 'yes'):
+        return True
+    if value.lower() in ('false', '0', 'no'):
+        return False
+    raise argparse.ArgumentTypeError('Use true or false')
 
 
-#=============distill
-parser.add_argument('--test_only', type=int, default=0,  # 1 = evaluation only; skip training
-                    help='set 1 to skip training and only run test with a given checkpoint')
-parser.add_argument('--ckpt', type=str, default='',      # Checkpoint weights to load
-                    help='path to checkpoint to load for testing/evaluation')
-parser.add_argument('--fusion_variant',
-                    choices=['clrf'],
-                    default=None,
-                    help='shared low-rank fusion for Full CLRF-Net')
-parser.add_argument('--rank_ratio', type=float, choices=[0.25], default=None)
-parser.add_argument('--use_lowrank_fusion', type=int, choices=[1], default=None)
-parser.add_argument('--no_clrf_keep_norm', type=int, choices=[0, 1], default=0,
-                    help='when CLRF is disabled, retain its LayerNorm as a fair control')
-parser.add_argument('--use_adaptive_proxy', type=int, choices=[1], default=None,
-                    help='enable adaptive proxy weighting')
-parser.add_argument('--proxy_mode', choices=['adaptive'], default=None)
-parser.add_argument('--lowrank_mode', choices=['concat'], default=None)
-parser.add_argument('--use_delta_supervision', type=int, choices=[1], default=None)
-parser.add_argument('--use_moe_last', type=int, choices=[1], default=None)
-parser.add_argument('--delta_restore', choices=['canonical'], default=None,
-                    help='restore Delta predictions using std*u')
-parser.add_argument('--moe_mode', choices=['soft'], default=None)
-parser.add_argument('--absolute_mode', choices=['residual', 'direct'], default='residual',
-                    help='residual preserves historical outputs; direct predicts mean+std*u')
-parser.add_argument('--seed', type=int, default=42)
+def load_arguments(argv=None):
+    """Merge one dataset configuration with explicit command-line overrides."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    bootstrap = argparse.ArgumentParser(add_help=False)
+    bootstrap.add_argument('--dataset', '--dataset_name', dest='dataset_name',
+                           type=dataset_name, default='PEMS04')
+    bootstrap.add_argument('--config_file')
+    selected, _ = bootstrap.parse_known_args(argv)
+    config_path = Path(selected.config_file or (selected.dataset_name + '.json'))
+    if not config_path.is_absolute():
+        local_path = PROJECT_ROOT / config_path
+        config_path = local_path if local_path.is_file() else PROJECT_ROOT / 'configurations' / config_path
+    if not config_path.is_file():
+        bootstrap.error(f'Configuration file not found: {config_path}')
+    with config_path.open(encoding='utf-8') as handle:
+        config = json.load(handle)
+    if set(config) != {'data_config', 'model_config', 'training_config'}:
+        bootstrap.error('Expected data_config, model_config, and training_config')
+    defaults = {}
+    for section, fields in config.items():
+        if not isinstance(fields, dict):
+            bootstrap.error(f'{section} must be an object')
+        if defaults.keys() & fields.keys():
+            bootstrap.error(f'Duplicate keys in {section}')
+        defaults.update(fields)
+    requested = any(token.split('=')[0] in ('--dataset', '--dataset_name') for token in argv)
+    if requested and defaults['dataset_name'] != selected.dataset_name:
+        bootstrap.error('--dataset and --config_file select different datasets')
 
-args = parser.parse_args()
-if args.config_file is None:
-    args.config_file = args.dataset_name + '.json'
-config_path = PROJECT_ROOT / 'configurations' / args.config_file
-if not config_path.is_file():
-    parser.error(f'Configuration file not found: {config_path}')
-with config_path.open(encoding='utf-8') as handle:
-    selected_config = json.load(handle)
-selected_dataset = selected_config['data_config']['dataset_name']
-dataset_requested = any(token.split('=')[0] in {'--dataset', '--dataset_name'} for token in sys.argv[1:])
-if dataset_requested and selected_dataset != args.dataset_name:
-    parser.error('--dataset and --config_file select different datasets')
-args.dataset_name = selected_dataset
-raw_path = PROJECT_ROOT / 'datasets' / selected_dataset / (
-    selected_dataset + ('.npz' if selected_dataset.startswith('PEMS') else '.grid'))
-if args.check_data:
-    print(f'Dataset: {selected_dataset}; seed: {args.seed}')
-    print(('OK: ' if raw_path.is_file() else 'MISSING: ') + str(raw_path))
-    raise SystemExit(0 if raw_path.is_file() else 1)
-if not raw_path.is_file():
-    parser.error(f'Missing input data: {raw_path}. See datasets/README.md.')
-
-cli_values = vars(args).copy()
-cli_keys = {token.split('=', 1)[0][2:] for token in sys.argv[1:] if token.startswith('--')}
+    parser = argparse.ArgumentParser(
+        description='Train and test CLRF-Net once on one dataset and one seed.',
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument('--config_file', default=str(config_path))
+    parser.add_argument('--dataset', '--dataset_name', dest='dataset_name',
+                        type=dataset_name, choices=list(DATASETS.values()))
+    parser.add_argument('--check-data', action='store_true', help='check data without training')
+    integer_keys = ('input_length', 'predict_length', 'slice_size_per_day', 'in_dim', 'pre_dim',
+                    'hid_dim', 'd_out', 'num_layers', 'tau', 'batch_size', 'epochs', 'print_every',
+                    'early_stop_step')
+    float_keys = ('train_ratio', 'test_ratio', 'enc_dropout', 'emb_dropout', 'te_emb_dropout',
+                  'se_emb_dropout', 'tle_emb_dropout', 'learning_rate', 'weight_decay',
+                  'huber_delta', 'moe_gate_temp', 'moe_alpha')
+    for key in integer_keys:
+        parser.add_argument('--' + key, type=int, default=argparse.SUPPRESS)
+    for key in float_keys:
+        parser.add_argument('--' + key, type=float, default=argparse.SUPPRESS)
+    parser.add_argument('--rank_ratio', type=float, choices=[CLRFNet.ARCHITECTURE['rank_ratio']], default=argparse.SUPPRESS)
+    parser.add_argument('--moe_experts', type=int, default=argparse.SUPPRESS)
+    parser.add_argument('--activation_data', choices=['relu', 'gelu'], default=argparse.SUPPRESS)
+    parser.add_argument('--activation_dec', choices=['relu', 'gelu'], default=argparse.SUPPRESS)
+    parser.add_argument('--return_att', type=int, choices=[0, 1], default=argparse.SUPPRESS,
+                        help='save proxy routing diagnostics during the final test')
+    parser.add_argument('--device', default=argparse.SUPPRESS)
+    parser.add_argument('--gpu', type=int, help='physical CUDA device; overrides --device')
+    parser.add_argument('--early_stop', type=parse_bool, default=argparse.SUPPRESS)
+    parser.add_argument('--lr_decay', type=int, choices=[0, 1], default=argparse.SUPPRESS)
+    parser.add_argument('--lr_scheduler_type', choices=['cosinelr'], default=argparse.SUPPRESS)
+    parser.add_argument('--loss_type', choices=['huber', 'masked_huber_0', 'masked_mae_0',
+                        'masked_huber_eval'], default=argparse.SUPPRESS)
+    parser.add_argument('--eval_mask', type=float, default=argparse.SUPPRESS,
+                        help='-1: unmasked MAE/RMSE; 0: nonzero targets; >0: target threshold')
+    parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--save_output', type=int, choices=[0, 1], default=0)
+    parser.add_argument('--save_representations', type=int, choices=[0, 1], default=0)
+    parser.add_argument('--representation_output', default='')
+    parser.add_argument('--representation_max_samples', type=int, default=64)
+    parser.add_argument('--note', default='CLRF-Net')
+    parser.add_argument('--load_expid', default=None)
+    parser.add_argument('--test_only', type=int, choices=[0, 1], default=0)
+    parser.add_argument('--ckpt', default='')
+    valid_keys = {action.dest for action in parser._actions}
+    unknown = defaults.keys() - valid_keys
+    if unknown:
+        parser.error('Unsupported configuration keys: ' + ', '.join(sorted(unknown)))
+    # Validate JSON types and choices too: argparse only validates CLI values.
+    for action in parser._actions:
+        if action.dest not in defaults:
+            continue
+        value = defaults[action.dest]
+        if action.type is not None:
+            if action.type is int and (not isinstance(value, int) or isinstance(value, bool)):
+                parser.error(f'{action.dest} must be an integer')
+            try:
+                value = action.type(value)
+            except (TypeError, ValueError, argparse.ArgumentTypeError):
+                parser.error(f'Invalid value for {action.dest}: {value!r}')
+        if action.choices is not None and value not in action.choices:
+            parser.error(f'Invalid value for {action.dest}: {value!r}')
+        defaults[action.dest] = value
+    parser.set_defaults(**defaults)
+    args = parser.parse_args(argv)
+    required = set(integer_keys)
+    required |= set(float_keys) - {'huber_delta'}
+    required |= {'rank_ratio', 'moe_experts', 'activation_data', 'activation_dec', 'return_att',
+                 'device', 'early_stop', 'lr_decay', 'lr_scheduler_type', 'loss_type', 'eval_mask'}
+    missing = required - vars(args).keys()
+    if missing:
+        parser.error('Missing configuration keys: ' + ', '.join(sorted(missing)))
+    for key in integer_keys + ('moe_experts',):
+        if hasattr(args, key) and getattr(args, key) < 1:
+            parser.error(f'{key} must be positive')
+    if args.hid_dim < 2 or args.pre_dim != args.in_dim:
+        parser.error('Require hid_dim >= 2 and pre_dim == in_dim for Delta prediction')
+    if not (0 < args.train_ratio < 1 and 0 < args.test_ratio < 1
+            and args.train_ratio + args.test_ratio < 1):
+        parser.error('Train/test fractions must leave a nonempty validation split')
+    for key in ('enc_dropout', 'emb_dropout', 'te_emb_dropout', 'se_emb_dropout', 'tle_emb_dropout'):
+        if not 0 <= getattr(args, key) < 1:
+            parser.error(f'{key} must be in [0, 1)')
+    if args.eval_mask < 0 and args.eval_mask != -1:
+        parser.error('eval_mask must be -1 or nonnegative')
+    if args.learning_rate <= 0 or args.weight_decay < 0 or args.moe_gate_temp <= 0:
+        parser.error('Invalid learning rate, weight decay, or routing temperature')
+    if not 0 <= args.moe_alpha <= 1:
+        parser.error('moe_alpha must be in [0, 1]')
+    if 'huber' in args.loss_type:
+        args.huber_delta = getattr(args, 'huber_delta', 2.0)
+        if args.huber_delta <= 0:
+            parser.error('huber_delta must be positive')
+    else:
+        vars(args).pop('huber_delta', None)
+    if args.gpu is not None:
+        if args.gpu < 0:
+            parser.error('gpu must be nonnegative')
+        args.device = f'cuda:{args.gpu}'
+    if args.save_representations and (not args.test_only or args.representation_max_samples < 1):
+        parser.error('Representation export requires --test_only 1 and a positive sample limit')
+    if args.ckpt and not Path(args.ckpt).is_file():
+        parser.error(f'Checkpoint not found: {args.ckpt}')
+    args.config_file = str(config_path.resolve())
+    args.modelid = 'CLRFNet'
+    args.cache_data_path = 'datasets'
+    return args
 
 
 def set_random_seed(seed_value):
@@ -178,9 +192,6 @@ def set_random_seed(seed_value):
     torch.cuda.manual_seed_all(seed_value)  # Seed CUDA generators when available.
     torch.backends.cudnn.deterministic = True  # Use deterministic CUDA algorithms.
     torch.backends.cudnn.benchmark = False    # Disable dynamic kernel selection for reproducibility.
-
-# Use the requested random seed.
-seed_value = args.seed  # Override with --seed when needed.
 
 def get_logger(log_dir, log_filename, name=None):
     logfilepath = os.path.join(log_dir, log_filename)
@@ -222,32 +233,22 @@ def get_logger(log_dir, log_filename, name=None):
 
 
 class trainer():
-    def __init__(self, args, device, scaler, inverse=True):
+    def __init__(self, args, device, scaler):
         self._logger = getLogger()
         self.args = args
         self.scaler = scaler
         self.device = device
         self.clip = 1
         self.eval_mask = args.eval_mask
-        self.inverse = inverse
         self.epochs = args.epochs
 
-        self.model = self._build_model(args.modelid)
-        if args.use_robust_loss:
-            self.loss = utils.RobustHorizonLoss(recent_k=6, gamma=0.5, min_delta=0.5)
-        else:
-            self.loss = self._build_loss_func(args.loss_type)
+        self.model = self._build_model()
+        self.loss = self._build_loss_func(args.loss_type)
         self.optimizer = optim.AdamW(self.model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
         self.lr_scheduler = self._build_lr_scheduler()
 
-    def _build_model(self, modelid):
-        model_dict = {'CLRFNet': CLRFNet, 'TLASTp1': CLRFNet}
-        if modelid in model_dict.keys():
-            model = model_dict[modelid].Model(self.args) 
-        else:
-            self._logger.error(
-                f'no model named `{modelid}`, please try again!')
-            sys.exit('error')
+    def _build_model(self):
+        model = CLRFNet.Model(self.args)
 
         for p in model.parameters():
             if p.dim() > 1:
@@ -294,15 +295,8 @@ class trainer():
         return lr_scheduler
 
     def _forward(self, input):
-        output, A_list = self.model(input)
-        if self.inverse:
-            predict = (self.scaler.inverse_delta(output)
-                       if self.model.use_delta_supervision and self.args.delta_restore == 'canonical'
-                       else self.scaler.inverse_transform(output))
-        else:
-            predict = output
-
-        return predict, A_list
+        output, auxiliary = self.model(input)
+        return self.scaler.inverse_delta(output), auxiliary
 
     def _metric(self, predict, real):
         if self.eval_mask == -1:
@@ -322,37 +316,6 @@ class trainer():
                 predict, real, 0.0, self.eval_mask).item()
         return mae, mape, rmse
 
-    def train3(self, input, real_val, batches_seen):
-        self.model.train()
-        self.optimizer.zero_grad()
-
-        if self.model.use_delta_supervision:
-            # Delta supervision is performed in standardized space.
-            out_delta_norm, _ = self.model(input)  # Δ_norm
-            latest_norm = input[0][:, -1:, :, :]  # Keep the latest observation standardized here.
-            target_delta_norm = real_val - latest_norm.repeat(1, real_val.size(1), 1, 1)
-            loss = self.loss(out_delta_norm, target_delta_norm)
-
-            # Restore absolute predictions for metrics and logging.
-            y_pred_norm = out_delta_norm + latest_norm.repeat(1, out_delta_norm.size(1), 1, 1)
-        else:
-            # Without Delta supervision, output standardized absolute values.
-            y_pred_norm, _ = self.model(input)
-            loss = self.loss(y_pred_norm, real_val)
-
-        loss.backward()
-        if self.clip is not None:
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
-        self.optimizer.step()
-        if self.lr_scheduler is not None and self.lr_scheduler_type.lower() == 'cosinelr':
-            self.lr_scheduler.step_update(num_updates=batches_seen)
-
-        # Apply optional inverse transformation once before evaluation.
-        y_pred = self.scaler.inverse_transform(y_pred_norm) if self.inverse else y_pred_norm
-        #y_true = self.scaler.inverse_transform(real_val) if self.inverse else real_val
-
-        mae, mape, rmse = self._metric(y_pred, real_val)
-        return loss.item(), mae, mape, rmse
 
     def train(self, input, real_val, batches_seen):
         # input: (x, x_time), x: (B,T,N,C), real_val: (B,H,N,C)
@@ -363,23 +326,11 @@ class trainer():
         predict, A_list = self._forward(input)  # (B,H,N,C)
 
 
+        latest_x = self.scaler.inverse_transform(input[0][:, -1:, :, :])
+        target_delta = real_val - latest_x.repeat(1, real_val.size(1), 1, 1)
+        loss_main = self.loss(predict, target_delta)
+        predict_y = predict + latest_x.repeat(1, predict.size(1), 1, 1)
 
-        if self.model.use_delta_supervision:
-            # Latest observed input time step.
-            latest_x = input[0][:, -1:, :, :]  # (B,1,N,C)
-            if self.inverse:  # Use the same physical units as real_val.
-                latest_x = self.scaler.inverse_transform(latest_x)
-
-            # Increment target.
-            target_delta = real_val - latest_x.repeat(1, real_val.size(1), 1, 1)  # (B,H,N,C)
-            # Compute the regression loss on increments.
-            loss_main = self.loss(predict, target_delta)
-            predict_y = predict + latest_x.repeat(1, predict.size(1), 1, 1)  # (B,H,N,C)
-        else:
-            loss_main = self.loss(predict, real_val)
-            predict_y = predict
-
-            # Accumulate available auxiliary regularization terms.
         reg_term = 0.0
 
         if isinstance(A_list, list):
@@ -387,8 +338,6 @@ class trainer():
                 if isinstance(aux, dict):
                     if "reg_proxy" in aux:
                         reg_term += aux["reg_proxy"]  # Proxy utilization regularization.
-                    if "moe_balance_loss" in aux:
-                        reg_term += aux["moe_balance_loss"]  # Expert load-balancing loss.
 
         loss = loss_main + reg_term  # Add regularization to the primary loss.
 
@@ -403,29 +352,6 @@ class trainer():
             except Exception:
                 reg_val = float(reg_term)
             self._logger.info(f"[loss] main={main_val:.4f} reg={reg_val:.8e}")
-
-        # Log expert routing diagnostics: overflow, load and entropy.
-        if isinstance(A_list, list):
-            last_aux = next((a for a in reversed(A_list) if isinstance(a, dict) and ("expert_load" in a)), None)
-            if last_aux is not None and hasattr(self, "_logger"):
-                # Estimate the token count using the configured prediction length.
-                try:
-                    B = input[0].shape[0]
-                    H = self.model.predict_length        #", predict.shape[1])
-                    N = self.model.num_nodes             #", predict.shape[2])
-                    M = max(B * H * N, 1)
-                    overflow_raw = float(last_aux.get("overflow", 0.0))
-                    overflow_ratio = overflow_raw / M
-                except Exception:
-                    overflow_ratio = 0.0
-                ent = float(last_aux.get("router_entropy", 0.0))
-                load_list = last_aux.get("expert_load", torch.tensor([]))
-                if torch.is_tensor(load_list):
-                    load_list = load_list.tolist()
-                self._logger.info(
-                    f"[MoE] ent={ent:.3f} load={load_list} overflow={overflow_ratio:.3%}"
-                )
-            # Record peak GPU memory.
 
         loss.backward()
 
@@ -445,123 +371,19 @@ class trainer():
         mae, mape, rmse = self._metric(predict_y, real_val)
 
 
-
-
         return loss.item(), mae, mape, rmse
 
-    def train_raw(self, input, real_val, batches_seen):  # input(B,T,N,C), real_val(B,T,N,C)
-        self.model.train()
-        self.optimizer.zero_grad()
-        predict = self._forward(input)
-        loss = self.loss(predict, real_val)
-        loss.backward()
-        if self.clip is not None:
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
-        self.optimizer.step()
-        if self.lr_scheduler is not None:
-            if self.lr_scheduler_type.lower() == 'cosinelr':
-                self.lr_scheduler.step_update(num_updates=batches_seen)
-        mae, mape, rmse = self._metric(predict, real_val)
-        return loss.item(), mae, mape, rmse
-    def train1(self, input, real_val, batches_seen):  # input(B,T,N,C), real_val(B,T,N,C)
-        self.model.train()
-        self.optimizer.zero_grad()
-        predict = self._forward(input)
-        # Horizon-weighted primary loss.
-        if self.args.use_horizon_weight:
-            H = predict.size(1)
-            # Choose the horizon weighting mode.
-            mode = self.args.horizon_weight_mode     #  "linear")  # "linear" / "exp" / "uniform"
-            if mode == "linear":
-                w_end = float(self.args.horizon_weight_end)
-                # Optional final-horizon weight for emphasizing longer horizons.
-                w = torch.linspace(1.0, w_end, steps=H, device=predict.device)
-            elif mode == "exp":
-                gamma = float(self.args.horizon_weight_gamma)  # Exponential weighting factor.
-                w = gamma ** torch.arange(H, device=predict.device)
-            else:  # "uniform"
-                w = torch.ones(H, device=predict.device)
-
-            # Accumulate horizon losses using (B,1,N,C) slices.
-            loss = 0.0
-            for h in range(H):
-                loss = loss + w[h] * self.loss(predict[:, h:h + 1], real_val[:, h:h + 1])
-            loss = loss / w.sum()
-        else:
-            loss = self.loss(predict, real_val)
-        loss.backward()
-        if self.clip is not None:
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
-        self.optimizer.step()
-        if self.lr_scheduler is not None:
-            if self.lr_scheduler_type.lower() == 'cosinelr':
-                self.lr_scheduler.step_update(num_updates=batches_seen)
-        mae, mape, rmse = self._metric(predict, real_val)
-        return loss.item(), mae, mape, rmse
-
-    def eval3(self, input, real_val):
-        self.model.eval()
-        with torch.no_grad():
-            if self.model.use_delta_supervision:
-                out_delta_norm, _ = self.model(input)  # Δ_norm
-                latest_norm = input[0][:, -1:, :, :]
-                y_pred_norm = out_delta_norm + latest_norm.repeat(1, out_delta_norm.size(1), 1, 1)
-            else:
-                y_pred_norm, _ = self.model(input)  # Standardized absolute predictions.
-
-            y_pred = self.scaler.inverse_transform(y_pred_norm) if self.inverse else y_pred_norm
-            #y_true = self.scaler.inverse_transform(real_val) if self.inverse else real_val
-
-            loss = self.loss(y_pred, real_val)
-            mae, mape, rmse = self._metric(y_pred, real_val)
-        return loss.item(), mae, mape, rmse
 
     def eval(self, input, real_val):
         self.model.eval()
         with torch.no_grad():
             predict, A_list= self._forward(input)  # (B,H,N,C)
 
-            if self.model.use_delta_supervision:
-                latest_x = input[0][:, -1:, :, :]
-                if self.inverse:
-                    latest_x = self.scaler.inverse_transform(latest_x)
-                predict_y = predict + latest_x.repeat(1, predict.size(1), 1, 1)
-                loss = self.loss(predict_y, real_val)
-            else:
-                loss = self.loss(predict, real_val)
-                predict_y = predict
+            latest_x = self.scaler.inverse_transform(input[0][:, -1:, :, :])
+            predict_y = predict + latest_x.repeat(1, predict.size(1), 1, 1)
+            loss = self.loss(predict_y, real_val)
             mae, mape, rmse = self._metric(predict_y, real_val)
 
-        return loss.item(), mae, mape, rmse
-
-    def eval_raw(self, input, real_val):
-        self.model.eval()
-        predict = self._forward(input)
-        loss = self.loss(predict, real_val)
-        mae, mape, rmse = self._metric(predict, real_val)
-        return loss.item(), mae, mape, rmse
-
-    def eval1(self, input, real_val):
-        self.model.eval()
-        predict = self._forward(input)
-        if self.args.use_horizon_weight:
-            H = predict.size(1)
-            mode = self.args.horizon_weight_mode
-            if mode == "linear":
-                w_end = float(self.args.horizon_weight_end)
-                w = torch.linspace(1.0, w_end, steps=H, device=predict.device)
-            elif mode == "exp":
-                gamma = float(self.args.horizon_weight_gamma)
-                w = gamma ** torch.arange(H, device=predict.device)
-            else:
-                w = torch.ones(H, device=predict.device)
-            loss = 0.0
-            for h in range(H):
-                loss = loss + w[h] * self.loss(predict[:, h:h + 1], real_val[:, h:h + 1])
-            loss = loss / w.sum()
-        else:
-            loss = self.loss(predict, real_val)
-        mae, mape, rmse = self._metric(predict, real_val)
         return loss.item(), mae, mape, rmse
 
 
@@ -570,15 +392,18 @@ def get_parameter_number(model):
     trainable_num = sum(p.numel() for p in model.parameters() if p.requires_grad)
     return total_num, trainable_num
 
+# Fixed architecture identifiers belong in checkpoint metadata, not user switches.
+ARCHITECTURE = CLRFNet.ARCHITECTURE
 CONTRACT_KEYS = ('dataset_name', 'input_length', 'predict_length', 'in_dim', 'pre_dim',
-                 'num_layers', 'hid_dim', 'tau', 'fusion_variant', 'rank_ratio',
-                 'lowrank_mode', 'proxy_mode', 'use_delta_supervision', 'delta_restore', 'absolute_mode',
-                 'use_moe_last', 'moe_mode', 'moe_scope', 'moe_experts', 'moe_alpha',
-                 'moe_gate_temp', 'train_ratio', 'test_ratio')
+                 'num_nodes', 'num_layers', 'hid_dim', 'd_out', 'tau', 'rank_ratio',
+                 'moe_experts', 'moe_alpha', 'moe_gate_temp', 'train_ratio', 'test_ratio',
+                 'slice_size_per_day', 'activation_data', 'activation_dec', 'enc_dropout',
+                 'emb_dropout', 'te_emb_dropout', 'se_emb_dropout', 'tle_emb_dropout')
 
 def checkpoint_contract(args, scaler):
     import hashlib
     result = {key: getattr(args, key, None) for key in CONTRACT_KEYS}
+    result.update(ARCHITECTURE)
     result.update(scaler_mean=float(scaler.mean), scaler_std=float(scaler.std))
     index = f'datasets/{args.dataset_name}/{args.dataset_name}_{args.input_length}to{args.predict_length}_index_scaler.npz'
     for path in ('main.py', 'models/CLRFNet.py', 'utils/datasets_utils.py', index):
@@ -593,10 +418,7 @@ def write_checkpoint_contract(path, args, scaler):
 def validate_checkpoint_contract(path, args, scaler):
     sidecar = path + '.contract.json'
     if not os.path.isfile(sidecar):
-        if args.delta_restore == 'canonical':
-            raise ValueError('Canonical R1 evaluation requires a checkpoint contract; historical checkpoints must use --delta_restore legacy')
-        getLogger().warning('Historical checkpoint has no contract: provenance is unverified')
-        return
+        raise ValueError('Checkpoint contract missing: ' + sidecar)
     with open(sidecar) as handle:
         saved = json.load(handle)
     current = checkpoint_contract(args, scaler)
@@ -627,162 +449,19 @@ def save_single_seed_result(save_path, args, mae, mape, rmse):
     return result
 
 
-def main():
-    set_random_seed(seed_value)
-
-    if args.load_expid is None:
-        #expid = time.strftime("%m%d%H%M", time.localtime())
-        expid = datetime.now().strftime("%m%d%H%M%S_%f")
-    else:
-        expid = args.load_expid
-
-    inverse = args.no_inverse
-    args.cache_data_path = 'datasets'
-    
-    if os.path.exists(f'./configurations/{args.config_file}'):
-        with open(f'./configurations/{args.config_file}', 'r') as f:
-            x = json.load(f)
-            data_config = x['data_config']
-            model_config = x['model_config']
-            training_config = x['training_config']
-
-            args.dataset_name =data_config['dataset_name']
-            args.slice_size_per_day = data_config['slice_size_per_day']
-            args.in_dim = data_config['in_dim']
-            args.pre_dim = data_config['pre_dim']
-            args.input_length = data_config['input_length']
-            args.predict_length = data_config['predict_length']
-            args.train_ratio = data_config['train_ratio']
-            args.test_ratio = data_config['test_ratio']
-            #args.eval_mask = training_config['eval_mask']
-            
-            args.M = model_config['M']
-            args.hid_dim = model_config['hid_dim']
-            args.n_heads = model_config['n_heads']
-            args.modelid = args.modelid or model_config.get('modelid', 'CLRFNet')
-            if args.modelid == 'TLASTp1':
-                args.modelid = 'CLRFNet'
-            args.num_layers = args.num_layers if args.num_layers is not None else model_config['num_layers']
-            args.tau = model_config['tau']
-            args.d_out = model_config['d_out']
-            args.emb_dropout = model_config['emb_dropout']
-            args.se_emb_dropout = model_config['se_emb_dropout']
-            args.te_emb_dropout = model_config['te_emb_dropout']
-            args.tle_emb_dropout = model_config['tle_emb_dropout']
-
-            args.use_horizon_weight = training_config['use_horizon_weight']
-            args.horizon_weight_mode = training_config['horizon_weight_mode']
-            args.horizon_weight_end = training_config['horizon_weight_end']
-            args.horizon_weight_gamma = training_config['horizon_weight_gamma']
-            args.use_moe_decoder = training_config['use_moe_decoder']
-            args.moe_experts = training_config['moe_experts']
-            #args.moe_layers = training_config['moe_layers']
-            #args.moe_topk = training_config['moe_topk']
-            #args.capacity_factor = training_config['capacity_factor']
-            #args.moe_noisy_std = training_config['moe_noisy_std']
-            #args.moe_balance_coef = training_config['moe_balance_coef']
-            args.moe_gate_temp = training_config['moe_gate_temp']
-            args.moe_alpha = training_config['moe_alpha']
-            args.moe_mode = cli_values['moe_mode'] or training_config['moe_mode']
-            args.use_moe_last = (args.use_moe_last if args.use_moe_last is not None
-                                 else training_config['use_moe_last'])
-            args.moe_scope = training_config['moe_scope']
-
-
-
-            args.use_delta_supervision = (
-                args.use_delta_supervision if args.use_delta_supervision is not None
-                else training_config['use_delta_supervision']
-            )
-            args.use_ms_tlae = training_config['use_ms_tlae']
-            args.lags_short = training_config['lags_short']
-            #args.medius = training_config['medius']
-            args.lags_long = training_config['lags_long']
-            args.lag_fusion = training_config['lag_fusion']
-            config_adaptive = training_config['use_adaptive_proxy']
-            if args.proxy_mode is None:
-                if args.use_adaptive_proxy is None:
-                    args.proxy_mode = 'adaptive' if config_adaptive else 'fixed'
-                else:
-                    args.proxy_mode = 'adaptive' if args.use_adaptive_proxy else 'fixed'
-            args.use_adaptive_proxy = int(args.proxy_mode == 'adaptive')
-            args.use_robust_loss = training_config['use_robust_loss']
-            args.use_lowrank_fusion = (
-                args.use_lowrank_fusion if args.use_lowrank_fusion is not None
-                else training_config['use_lowrank_fusion']
-            )
-            args.lowrank_mode = args.lowrank_mode or training_config['lowrank_mode']
-            args.rank_ratio = (args.rank_ratio if args.rank_ratio is not None
-                               else training_config.get('rank_ratio', 0.25))
-            args.fusion_variant = args.fusion_variant or training_config.get('fusion_variant', 'legacy')
-            if args.fusion_variant != 'legacy':
-                args.use_lowrank_fusion = int(args.fusion_variant not in {'none', 'norm_only'})
-                args.no_clrf_keep_norm = int(args.fusion_variant == 'norm_only')
-                args.lowrank_mode = 'concat'
-                if args.fusion_variant in {'concat_mlp', 'full_rank'}:
-                    args.rank_ratio = 1.0
-            args.device = args.device or training_config.get('device', 'cuda:0')
-            args.epochs = args.epochs if args.epochs is not None else training_config.get('epochs', 100)
-            args.eval_mask = (args.eval_mask if args.eval_mask is not None
-                              else training_config.get('eval_mask', 0))
-            args.return_att = (args.return_att if args.return_att is not None
-                               else model_config.get('return_att', 0))
-
-    else:
-        print('there is no config file!')
-        raise NotImplementedError('no config file!')
-
-    # Consistent precedence: explicit CLI > JSON > parser default.
-    for section in (data_config, model_config, training_config):
-        for key, value in section.items():
-            if key in cli_values and key not in {'modelid', 'fusion_variant', 'proxy_mode',
-                    'use_adaptive_proxy', 'use_lowrank_fusion', 'no_clrf_keep_norm',
-                    'rank_ratio', 'lowrank_mode', 'delta_restore'}:
-                setattr(args, key, cli_values[key] if key in cli_keys else value)
-    args.delta_restore = cli_values['delta_restore'] or training_config.get('delta_restore', 'legacy')
-    if args.fusion_variant != 'legacy':
-        args.use_lowrank_fusion = int(args.fusion_variant not in {'none', 'norm_only'})
-        args.no_clrf_keep_norm = int(args.fusion_variant == 'norm_only')
-        args.lowrank_mode = 'concat'
-        if args.fusion_variant in {'full_rank', 'concat_mlp'}:
-            args.rank_ratio = 1.0
-    args.lags_medium = training_config.get('lags_medium', [6, 12])
-    if args.use_delta_supervision and not inverse:
-        raise ValueError('Delta supervision requires original-unit restoration; omit --no_inverse')
-    if args.ckpt and not os.path.isfile(args.ckpt):
-        raise FileNotFoundError(args.ckpt)
-
-    if args.gpu is not None:
-        if args.gpu < 0:
-            raise ValueError(f'--gpu must be a non-negative integer, got {args.gpu}')
-        args.device = f'cuda:{args.gpu}'
+def main(args=None):
+    args = load_arguments() if args is None else args
+    raw_path = PROJECT_ROOT / 'datasets' / args.dataset_name / (
+        args.dataset_name + ('.npz' if args.dataset_name.startswith('PEMS') else '.grid'))
+    if args.check_data:
+        print(f'Dataset: {args.dataset_name}; seed: {args.seed}')
+        print(('OK: ' if raw_path.is_file() else 'MISSING: ') + str(raw_path))
+        return 0 if raw_path.is_file() else 1
+    if not raw_path.is_file():
+        raise FileNotFoundError(f'Missing input data: {raw_path}. See datasets/README.md.')
+    set_random_seed(args.seed)
+    expid = args.load_expid or datetime.now().strftime('%m%d%H%M%S_%f')
     device = torch.device(args.device)
-    effective_config = {
-        'dataset': args.dataset_name,
-        'model': args.modelid,
-        'seed': args.seed,
-        'gpu': args.gpu,
-        'device': args.device,
-        'epochs': args.epochs,
-        'input_length': args.input_length,
-        'predict_length': args.predict_length,
-        'pre_dim': args.pre_dim,
-        'num_layers': args.num_layers,
-        'use_lowrank_fusion': int(args.use_lowrank_fusion),
-        'no_clrf_keep_norm': int(args.no_clrf_keep_norm),
-        'rank_ratio': args.rank_ratio,
-        'lowrank_mode': args.lowrank_mode,
-        'fusion_variant': args.fusion_variant,
-        'proxy_mode': args.proxy_mode,
-        'use_delta_supervision': int(args.use_delta_supervision),
-        'use_moe_last': int(args.use_moe_last),
-        'save_output': int(args.save_output),
-        'save_representations': int(args.save_representations),
-        'representation_max_samples': int(args.representation_max_samples),
-    }
-    effective_config.update(vars(args))
-    print('[EFFECTIVE_CONFIG] ' + json.dumps(effective_config, sort_keys=True))
-
 
     save_path = f'./EXP_experiments/{args.modelid}/{args.dataset_name}/{args.modelid}_{args.dataset_name}_{args.input_length}to{args.predict_length}_exp' + str(
         expid) + "/"
@@ -791,7 +470,6 @@ def main():
     if args.load_expid is None:
         log_filename = f'{args.modelid}_{args.dataset_name}_{args.input_length}to{args.predict_length}_exp{expid}.log'
     else:
-        #current = time.strftime("%m%d%H%M", time.localtime())
         current = datetime.now().strftime("%m%d%H%M%S_%f")
 
         log_filename = f'{args.modelid}_{args.dataset_name}_{args.input_length}to{args.predict_length}_exp{expid}_load_ON{current}.log'
@@ -803,13 +481,6 @@ def main():
     exp_name = f'{args.modelid}_{args.dataset_name}'
     logger.info(exp_name)
 
-    if args.load_expid is None:
-        with open(f'{save_path}/config.pkl','wb') as f:
-            pickle.dump(args,f)
-        with open(f'{save_path}/config.json','w') as f:
-            json.dump(vars(args), f)
-    
-    
     dataloader, num_nodes, scaler, num_test_samples = datasets_utils.load_dataset(args, logger)
     dataloader['num_test_samples'] = num_test_samples  # Retain the unpadded test sample count for output export.
 
@@ -822,13 +493,19 @@ def main():
 
 
     args.num_nodes = num_nodes
-    args.prob_factor = 5
+    effective_config = dict(vars(args), architecture=ARCHITECTURE)
+    print('[EFFECTIVE_CONFIG] ' + json.dumps(effective_config, sort_keys=True))
+    if args.load_expid is None:
+        with open(os.path.join(save_path, 'config.pkl'), 'wb') as handle:
+            pickle.dump(args, handle)
+        with open(os.path.join(save_path, 'config.json'), 'w') as handle:
+            json.dump(effective_config, handle, indent=2)
     torch.cuda.empty_cache()
 
     logger.info(args)
     logger.info(args.note)
 
-    engine = trainer(scaler= scaler, device=device, args=args, inverse=inverse)
+    engine = trainer(scaler= scaler, device=device, args=args)
     total_para_num, trainable_para_num = get_parameter_number(engine.model)
 
     # Evaluation-only mode: load an existing checkpoint and skip training.
@@ -914,7 +591,7 @@ def main():
                 layer_stage=np.asarray('post_fusion_pre_external_skip'),
                 dataset=np.asarray(args.dataset_name),
                 seed=np.asarray(args.seed),
-                fusion_variant=np.asarray(args.fusion_variant),
+                fusion_variant=np.asarray('clrf'),
                 checkpoint=np.asarray(os.path.abspath(ckpt_path)),
             )
             np.savez_compressed(representation_path, **representation_payload)
@@ -925,25 +602,14 @@ def main():
         all_amae, all_amape, all_armse = [], [], []
         MAE_list, MAPE_list, RMSE_list = [], [], []
 
-        inverse = args.no_inverse  # Retain the configured inverse-transformation behavior.
         for feature_idx in range(args.pre_dim):
             amae, amape, armse = [], [], []
             pred_feature = yhat[..., feature_idx]
             real_feature = realy[..., feature_idx]
             for i in range(args.predict_length):
-                if inverse:
-                    pred = (scaler.inverse_delta(pred_feature[:, i])
-                        if args.use_delta_supervision and args.delta_restore == 'canonical'
-                        else scaler.inverse_transform(pred_feature[:, i]))
-                    if args.use_delta_supervision:
-                        latest_x_tiled = latest_x[:, 0, :, feature_idx]
-                        latest_x_tiled = scaler.inverse_transform(latest_x_tiled)
-                        pred = pred + latest_x_tiled
-                else:
-                    pred = pred_feature[:, i]
-                    if args.use_delta_supervision:
-                        latest_x_tiled = latest_x[:, 0, :, feature_idx]
-                        pred = pred + latest_x_tiled
+                pred = scaler.inverse_delta(pred_feature[:, i])
+                latest_x_tiled = scaler.inverse_transform(latest_x[:, 0, :, feature_idx])
+                pred = pred + latest_x_tiled
                 real = real_feature[:, i]
                 metrics = utils.metric_torch(pred, real, mask_val=args.eval_mask)
                 log = 'Evaluate best model on test data for [dim{:d}] horizon {:d}, Test MAE: {:.4f}, Test MAPE: {:.4f}, Test RMSE: {:.4f}'
@@ -1141,8 +807,6 @@ def main():
     engine.model.load_state_dict(torch.load(ckpt_path, map_location=device))
     engine.model.eval()
 
-    # engine.model.load_state_dict(torch.load(save_path + "best.pth"))
-    # engine.model.eval()
     outputs = []
     realy_list = []
     latest_list = []
@@ -1189,7 +853,6 @@ def main():
                 if proxy_gate_list:
                     all_proxy_gates.append(proxy_gate_list)
 
-            # preds, latest_x = engine.test(testx)
             inference_time += time.time() - t1
         outputs.append(preds)
         realy_list.append(testy)
@@ -1215,8 +878,6 @@ def main():
         print(f"[GPU] memory after         : {mem_after / 1024 ** 2:.2f} MB")
         print(f"[GPU] peak memory          : {mem_peak / 1024 ** 2:.2f} MB")
 
-    # Optional CPU memory statistics.
-    # print(f"[CPU] RSS memory           : {process.memory_info().rss / 1024**2:.2f} MB")
     print("=" * 60)
     if args.return_att:
         # Save proxy gates with the dataset name and timestamp.
@@ -1249,19 +910,9 @@ def main():
         real_feature = realy[..., feature_idx]
         for i in range(args.predict_length):
 
-            if inverse:
-                pred = (scaler.inverse_delta(pred_feature[:, i])
-                        if args.use_delta_supervision and args.delta_restore == 'canonical'
-                        else scaler.inverse_transform(pred_feature[:, i]))
-                if args.use_delta_supervision:
-                    latest_x_tiled = latest_x[:,0,:,feature_idx]
-                    latest_x_tiled = scaler.inverse_transform(latest_x_tiled)
-                    pred = pred + latest_x_tiled
-            else:
-                pred = pred_feature[:, i]
-                if args.use_delta_supervision:
-                    latest_x_tiled = latest_x[:,0,:,feature_idx]
-                    pred = pred + latest_x_tiled
+            pred = scaler.inverse_delta(pred_feature[:, i])
+            latest_x_tiled = scaler.inverse_transform(latest_x[:, 0, :, feature_idx])
+            pred = pred + latest_x_tiled
             real = real_feature[:, i]
             
             metrics = utils.metric_torch(pred, real, mask_val=args.eval_mask)
@@ -1324,12 +975,13 @@ def main():
                 ['inflow', 'outflow'] if args.pre_dim == 2
                 else [f'dim{idx}' for idx in range(args.pre_dim)]
             ),
-            use_delta_supervision=np.array(args.use_delta_supervision),
+            use_delta_supervision=np.array(1),
         )
         logger.info(f'output npz saved: {output_path}')
 
 
 if __name__ == "__main__":
     t1 = time.time()
-    main()
+    exit_code = main()
     print("Total time spent: {:.4f}".format(time.time() - t1))
+    raise SystemExit(exit_code or 0)

@@ -3,35 +3,29 @@
     "dataset_name": "CHIBike",
     "input_length": 6,
     "predict_length": 6,
-    "scaler_type": "zscore",
     "slice_size_per_day": 48,
     "in_dim": 2,
     "pre_dim": 2,
     "train_ratio": 0.7,
-    "test_ratio": 0.2,
-    "num_nodes": 270
+    "test_ratio": 0.2
   },
   "model_config": {
-    "modelid": "CLRFNet",
     "hid_dim": 64,
     "d_out": 512,
-    "n_heads": 4,
-    "M": 4,
     "num_layers": 3,
     "tau": 3,
-    "query_cross_time": 1,
     "enc_dropout": 0.1,
-    "att_dropout": 0.1,
     "emb_dropout": 0.05,
     "te_emb_dropout": 0.05,
     "se_emb_dropout": 0.05,
     "tle_emb_dropout": 0.05,
     "return_att": 1,
-    "norm_flag": "none",
-    "att_type": "proxy",
     "activation_data": "relu",
-    "activation_enc": "gelu",
-    "activation_dec": "gelu"
+    "activation_dec": "gelu",
+    "rank_ratio": 0.25,
+    "moe_experts": 4,
+    "moe_gate_temp": 0.8,
+    "moe_alpha": 0.5
   },
   "training_config": {
     "device": "cuda:0",
@@ -46,39 +40,6 @@
     "loss_type": "huber",
     "huber_delta": 2,
     "eval_mask": 5,
-    "lr_scheduler_type": "cosinelr",
-    "use_horizon_weight": 1,
-    "horizon_weight_mode": "linear",
-    "horizon_weight_end": 1.15,
-    "horizon_weight_gamma": 1.05,
-    "use_moe_decoder": 0,
-    "use_moe_last": 1,
-    "moe_experts": 4,
-    "moe_mode": "soft",
-    "moe_gate_temp": 0.8,
-    "moe_alpha": 0.5,
-    "moe_scope": "last",
-    "use_delta_supervision": 1,
-    "use_ms_tlae": 0,
-    "lags_short": [
-      1,
-      2,
-      3
-    ],
-    "lags_medium": [
-      6,
-      12
-    ],
-    "lags_long": [
-      24
-    ],
-    "lag_fusion": "gated",
-    "use_adaptive_proxy": 1,
-    "use_lowrank_fusion": 1,
-    "rank_ratio": 0.25,
-    "lowrank_mode": "concat",
-    "use_robust_loss": 0,
-    "delta_restore": "canonical",
-    "fusion_variant": "clrf"
+    "lr_scheduler_type": "cosinelr"
   }
 }
